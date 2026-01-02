@@ -1,0 +1,137 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: zookeeper-headless
+  namespace: kafka-cluster
+  labels:
+    app: zookeeper
+spec:
+  ports:
+  - port: 2181
+    name: client
+  - port: 2888
+    name: server
+  - port: 3888
+    name: leader-election
+  clusterIP: None
+  selector:
+    app: zookeeper
+  publishNotReadyAddresses: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: zookeeper-client
+  namespace: kafka-cluster
+spec:
+  ports:
+  - port: 2181
+    name: client
+    targetPort: 2181
+    nodePort: 32181
+  selector:
+    app: zookeeper
+  type: NodePort
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: zookeeper
+  namespace: kafka-cluster
+spec:
+  serviceName: zookeeper-headless
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: zookeeper
+  template:
+    metadata:
+      labels:
+        app: zookeeper
+    spec:
+      containers:
+      - name: zookeeper
+        image: zookeeper:3.9.1
+        ports:
+        - containerPort: 2181
+          name: client
+        - containerPort: 2888
+          name: server
+        - containerPort: 3888
+          name: leader-election
+        env:
+        - name: ZOO_MY_ID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: ZOO_SERVERS
+          value: "server.1=zookeeper-0.zookeeper-headless.kafka-cluster.svc.cluster.local:2888:3888 server.2=zookeeper-1.zookeeper-headless.kafka-cluster.svc.cluster.local:2888:3888 server.3=zookeeper-2.zookeeper-headless.kafka-cluster.svc.cluster.local:2888:3888"
+        - name: ZOO_STANDALONE_ENABLED
+          value: "false"
+        - name: ZOO_ADMINSERVER_ENABLED
+          value: "false"
+        - name: ZOO_INIT_LIMIT
+          value: "10"
+        - name: ZOO_SYNC_LIMIT
+          value: "5"
+        - name: ZOO_MAX_CLIENT_CNXNS
+          value: "60"
+        - name: ZOO_CFG_EXTRA
+          value: "clientPort=2181 4lw.commands.whitelist=*"
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: datalog
+          mountPath: /datalog
+        command:
+        - /bin/bash
+        - -c
+        - |
+          # Extract pod index from hostname and set ZOO_MY_ID (1-indexed)
+          POD_INDEX=$(echo $HOSTNAME | sed 's/zookeeper-//')
+          MY_ID=$((POD_INDEX + 1))
+          echo "Starting Zookeeper with ID: $MY_ID on clientPort 2181"
+          echo $MY_ID > /data/myid
+          
+          # Start Zookeeper
+          exec /docker-entrypoint.sh zkServer.sh start-foreground
+        readinessProbe:
+          exec:
+            command:
+            - /bin/bash
+            - -c
+            - |
+              # Check if Zookeeper is listening on port 2181
+              echo ruok | nc localhost 2181 2>/dev/null | grep -q imok
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 6
+        livenessProbe:
+          exec:
+            command:
+            - /bin/bash
+            - -c
+            - |
+              echo ruok | nc localhost 2181 2>/dev/null | grep -q imok
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 10Gi
+  - metadata:
+      name: datalog
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 10Gi
+
